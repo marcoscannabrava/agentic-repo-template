@@ -1,0 +1,69 @@
+name: Codex
+
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  codex:
+    runs-on: ubuntu-latest
+    if: contains((github.event.comment.body || github.event.issue.body || ''), '@codex')
+
+    steps:
+      - name: Checkout (issues)
+        if: ${{ !github.event.pull_request && !github.event.issue.pull_request }}
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Checkout (PR merge ref)
+        if: ${{ github.event.pull_request || github.event.issue.pull_request }}
+        uses: actions/checkout@v5
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number || github.event.issue.number }}/merge
+          fetch-depth: 0
+
+      - name: Build Codex prompt
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const fs = require("fs");
+            const body = context.payload.comment?.body ?? context.payload.issue?.body ?? "";
+            fs.writeFileSync("PROMPT.md", body.trim());
+
+      - name: Install and configure gh CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Install gh CLI into the workspace so it's available inside the Codex sandbox
+          GH_VERSION="2.67.0"
+          curl -sSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
+            | tar xz --strip-components=1 -C . "gh_${GH_VERSION}_linux_amd64/bin"
+          chmod +x bin/gh
+          # Verify installation and authentication
+          ./bin/gh auth status
+
+      - name: Run Codex
+        id: codex
+        uses: openai/codex-action@v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          prompt-file: PROMPT.md
+          output-file: codex-output.md
+          codex-args: --full-auto
+          sandbox: workspace-write
+          safety-strategy: drop-sudo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PATH: ${{ github.workspace }}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
